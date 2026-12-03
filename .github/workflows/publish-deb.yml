@@ -1,0 +1,88 @@
+name: Build & Publish syspulse .deb to Nexus (APT)
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-syspulse
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: cmd
+
+env:
+  BUILD_IMAGE: golang:1.21.13-bookworm@sha256:c6a5b9308b3f3095e8fde83c8bf4d68bd101fce606c1a0a1394522542509dda9
+  VERIFY_IMAGE: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+
+jobs:
+  build-publish-verify:
+    if: github.repository == 'TheLofila/devops-nexus-deb' && github.ref == 'refs/heads/release' && github.event.repository.private
+    runs-on: [self-hosted, Windows, X64, romanov-practice05]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout trusted source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Validate environment
+        run: |
+          @echo off
+          docker version --format "{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}" || exit /b 1
+          docker network inspect romanov-pr5_apt --format "{{.Name}}" || exit /b 1
+          curl.exe --fail --silent --show-error --noproxy "*" http://127.0.0.1:8081/service/rest/v1/status || exit /b 1
+          node --version
+
+      - name: Build and verify static Linux binary
+        run: docker run --rm --platform linux/amd64 --mount "type=bind,source=%GITHUB_WORKSPACE%,target=/src" -w /src %BUILD_IMAGE% bash ci/build.sh
+
+      - name: Extract version, package and validate .deb
+        run: docker run --rm --platform linux/amd64 --mount "type=bind,source=%GITHUB_WORKSPACE%,target=/src" -w /src %BUILD_IMAGE% bash ci/package.sh
+
+      - name: Publish package to Nexus
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: node ci/nexus.cjs publish
+
+      - name: Verify signed APT repository metadata
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: node ci/nexus.cjs metadata
+
+      - name: Install from Nexus and run syspulse in clean Ubuntu
+        env:
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          @echo off
+          set /p SYSPULSE_VERSION=<dist\version.txt
+          for /f "tokens=1" %%H in (dist\SHA256SUMS) do set SYSPULSE_SHA256=%%H
+          docker run --rm --platform linux/amd64 --network romanov-pr5_apt --env NEXUS_USER --env NEXUS_PASSWORD --mount "type=bind,source=%GITHUB_WORKSPACE%\ci,target=/opt/practice,readonly" %VERIFY_IMAGE% bash /opt/practice/verify.sh %SYSPULSE_VERSION% %SYSPULSE_SHA256%
+
+      - name: Save .deb artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: syspulse-deb
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS
+            dist/control
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write final summary
+        run: |
+          @echo off
+          echo ## syspulse Debian package >> "%GITHUB_STEP_SUMMARY%"
+          echo Static ELF64 amd64, signed APT metadata and a clean Ubuntu 22.04 install verified. >> "%GITHUB_STEP_SUMMARY%"
+          type dist\SHA256SUMS >> "%GITHUB_STEP_SUMMARY%"

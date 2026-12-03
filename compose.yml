@@ -1,0 +1,17 @@
+name: romanov-pr5
+services:
+  nexus:
+    image: sonatype/nexus3:3.98.3-ubi@sha256:964775bda7ae53e649857880e66f6628aaa9bf60198db8a026f1b16281103aa1
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      INSTALL4J_ADD_VM_PARAMS: "-Xms768m -Xmx1280m -XX:MaxDirectMemorySize=768m"
+    volumes:
+      - nexus_data:/nexus-data
+    networks:
+      - apt
+    restart: unless-stopped
+networks:
+  apt: {}
+volumes:
+  nexus_data: {}
